@@ -8,7 +8,7 @@ class ZinoOrchestrator:
     """
     ينسّق خطة الإنتاج في zino-studio-pipeline ويحوّل مخرجات ZINO-KinoZhan-Realis
     (Master Payload, Project Snapshot, Single Scene Spec, أو صيغة المشاهد المباشرة)
-    إلى خطة عمل موحّدة (production_manifest.json).
+    إلى خطة عمل موحّدة (production_manifest.json) متوافقة مع ZTFDMVE.
     """
 
     def __init__(self, workspace_root: str = "zino_workspace") -> None:
@@ -86,14 +86,20 @@ class ZinoOrchestrator:
                 normalized.append(
                     {
                         "id": shot_id,
+                        "shot_id": shot_id,
                         "index": idx,
                         "title": f"Shot {idx:02d}",
                         "duration": 4.0,
+                        "duration_sec": 4.0,
                         "lensSpec": default_lens,
                         "weather": default_weather,
                         "lighting": default_lighting,
                         "prompt": item.strip(),
                         "negativeGuardrails": default_guardrails,
+                        "outputs": {
+                            "raw_visual": f"{shot_id}/raw_visual.png",
+                            "final_clip": f"{shot_id}/ztfdmve_clip.json",
+                        },
                     }
                 )
                 continue
@@ -110,18 +116,22 @@ class ZinoOrchestrator:
             )
 
             shot_index = int(item.get("index") or scene_info.get("index") or idx)
-            shot_id = str(item.get("id") or f"shot_{shot_index:02d}")
+            shot_id = str(item.get("shot_id") or item.get("id") or f"shot_{shot_index:02d}")
             title = str(
                 item.get("title")
                 or scene_info.get("title")
                 or scene_info.get("event")
                 or f"Shot {shot_index:02d}"
             )
-            duration = float(
-                item.get("duration")
-                or scene_info.get("duration")
-                or sim_info.get("duration")
-                or 4.0
+            duration = max(
+                0.5,
+                float(
+                    item.get("duration")
+                    or item.get("duration_sec")
+                    or scene_info.get("duration")
+                    or sim_info.get("duration")
+                    or 4.0
+                ),
             )
             lens_spec = str(
                 item.get("lensSpec")
@@ -151,17 +161,32 @@ class ZinoOrchestrator:
                 or default_guardrails
             )
 
+            existing_outputs = (
+                item.get("outputs") if isinstance(item.get("outputs"), dict) else {}
+            )
+            outputs = {
+                "raw_visual": existing_outputs.get(
+                    "raw_visual", f"{shot_id}/raw_visual.png"
+                ),
+                "final_clip": existing_outputs.get(
+                    "final_clip", f"{shot_id}/ztfdmve_clip.json"
+                ),
+            }
+
             normalized.append(
                 {
                     "id": shot_id,
+                    "shot_id": shot_id,
                     "index": shot_index,
                     "title": title,
-                    "duration": max(0.5, duration),
+                    "duration": duration,
+                    "duration_sec": duration,
                     "lensSpec": lens_spec,
                     "weather": weather,
                     "lighting": lighting,
                     "prompt": prompt,
                     "negativeGuardrails": guardrails,
+                    "outputs": outputs,
                 }
             )
 
@@ -193,8 +218,10 @@ class ZinoOrchestrator:
 
         manifest: Dict[str, Any] = {
             "project": project_slug,
+            "project_name": project_slug,
             "source_format": fmt,
             "source_system": spec.get("system") or "zino-studio-pipeline",
+            "motion_engine": "ZTFDMVE",
             "project_dir": str(project_dir),
             "shots_dir": str(shots_dir),
             "weather": shots[0]["weather"],
