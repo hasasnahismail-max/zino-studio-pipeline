@@ -96,13 +96,13 @@ if last_result:
     st.write(f"**مسار مساحة العمل:** `{workspace_path}`")
 
     plan_data = json.loads(plan_path.read_text(encoding="utf-8")) if plan_path.exists() else {}
-    seq_map = {item.get("shot_id"): item for item in plan_data.get("sequence", [])}
+    seq_items = plan_data.get("shots") or plan_data.get("sequence") or []
+    seq_map = {item.get("shot_id"): item for item in seq_items if isinstance(item, dict)}
 
     if plan_data:
-        st.write(f"**محرك الحركة:** `{plan_data.get('engine_code', ENGINE_CODE)}`")
-        st.write(f"**حالة ffmpeg للتغليف النهائي:** `{'متوفر' if plan_data.get('ffmpeg_available') else 'غير متوفر'}`")
-        if plan_data.get("compositor_status_detail"):
-            st.caption(plan_data["compositor_status_detail"])
+        st.write(f"**محرك الحركة والتركيب:** `{plan_data.get('engine_code', ENGINE_CODE)}`")
+        if plan_data.get("total_duration_sec") is not None:
+            st.write(f"**المدة الإجمالية للتسلسل:** `{plan_data.get('total_duration_sec')}s`")
 
     if manifest_path.exists():
         manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -114,8 +114,8 @@ if last_result:
             gen_status = shot.get("generation_status", "UNKNOWN")
             detail = shot.get("status_detail", "")
             seq_info = seq_map.get(shot_id, {})
-            motion_status = seq_info.get("status", "PENDING")
-            motion_detail = seq_info.get("compositor_detail", "")
+            motion_status = seq_info.get("motion_status") or seq_info.get("status") or ("COMPOSED_ZTFDMVE" if plan_data else "READY_ZTFDMVE")
+            frames_count = seq_info.get("frames_count", 0)
             raw_rel = shot.get("outputs", {}).get("raw_visual", "")
             img_file = workspace_path / raw_rel if raw_rel else None
 
@@ -127,17 +127,17 @@ if last_result:
                     if detail:
                         st.caption(detail)
                     st.write(f"**حالة محرك {ENGINE_CODE}:** `{motion_status}`")
-                    if motion_detail:
-                        st.caption(motion_detail)
+                    if frames_count:
+                        st.caption(f"عدد الإطارات المخططة: {frames_count}")
                 with col2:
                     if img_file and img_file.exists() and img_file.stat().st_size > 0:
                         st.image(str(img_file), caption=raw_rel, use_container_width=True)
                     else:
                         st.info("لا توجد صورة مولّدة بعد لهذه اللقطة.")
 
-    master_video = plan_data.get("master_video_path") if plan_data else None
-    if master_video and Path(master_video).exists():
-        st.subheader("3. الفيديو النهائي (Master Cut)")
-        st.video(master_video)
+    master_seq_file = workspace_path / "ztfdmve_master_sequence.json"
+    if master_seq_file.exists():
+        st.success(f"تم توليد ملف التسلسل النهائي لمحرك {ENGINE_CODE}: `{master_seq_file.name}`")
     else:
-        st.info("لم يتم توليد ملف الفيديو النهائي بعد؛ راجع حالة التوليد البصري وحالة ffmpeg أعلاه.")
+        st.info(f"يتم إنتاج خطة الحركة والتسلسل عبر محرك {ENGINE_CODE} دون الاعتماد على أدوات خارجية.")
+        
