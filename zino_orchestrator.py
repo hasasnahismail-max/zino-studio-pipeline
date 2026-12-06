@@ -1,130 +1,214 @@
 import json
+import re
 from pathlib import Path
-from datetime import datetime
+from typing import Any, Dict, List
 
 
-class ZinoSceneOrchestrator:
-    def __init__(self, spec_path: str, workspace_root: str = "workspace"):
-        self.spec_path = Path(spec_path)
+class ZinoOrchestrator:
+    """
+    ينسّق خطة الإنتاج في zino-studio-pipeline ويحوّل مخرجات ZINO-KinoZhan-Realis
+    (Master Payload, Project Snapshot, Single Scene Spec, أو صيغة المشاهد المباشرة)
+    إلى خطة عمل موحّدة (production_manifest.json).
+    """
+
+    def __init__(self, workspace_root: str = "zino_workspace") -> None:
         self.workspace_root = Path(workspace_root)
-        self.spec_data = {}
-        self.manifest = {}
+        self.workspace_root.mkdir(parents=True, exist_ok=True)
 
-    def load_spec(self) -> dict:
-        if not self.spec_path.exists():
-            raise FileNotFoundError(f"Spec file not found: {self.spec_path}")
-        with open(self.spec_path, "r", encoding="utf-8") as f:
-            self.spec_data = json.load(f)
-        return self.spec_data
+    @staticmethod
+    def _slugify(name: str) -> str:
+        cleaned = re.sub(r"[^\w\u0600-\u06FF-]+", "_", (name or "zino_project").strip())
+        cleaned = re.sub(r"_+", "_", cleaned).strip("_")
+        return cleaned or "zino_project"
 
-    def normalize_shots(self) -> list:
-        if isinstance(self.spec_data.get("timeline"), list):
-            raw_shots = self.spec_data["timeline"]
-        elif isinstance(self.spec_data.get("shots"), list):
-            raw_shots = self.spec_data["shots"]
+    @staticmethod
+    def _extract_format_type(payload: Dict[str, Any]) -> str:
+        if isinstance(payload.get("scenes"), list):
+            return "kinozhan_master_payload"
+        if isinstance(payload.get("state"), dict) and isinstance(
+            payload["state"].get("sequence"), list
+        ):
+            return "kinozhan_project_snapshot"
+        if any(
+            k in payload
+            for k in ("compiledPrompt", "scene", "mlrp", "atmosphere", "simulation")
+        ):
+            return "kinozhan_scene_spec"
+        return "standard_studio_spec"
+
+    def _normalize_shots(self, payload: Dict[str, Any], fmt: str) -> List[Dict[str, Any]]:
+        default_weather = (
+            payload.get("weather")
+            or (payload.get("atmosphere") or {}).get("weather")
+            or (payload.get("atmosphere") or {}).get("summary")
+            or "Clear Dry Surface"
+        )
+        default_lighting = (
+            payload.get("lighting")
+            or (payload.get("atmosphere") or {}).get("lighting")
+            or "Night Cinematic Lighting"
+        )
+        default_lens = (
+            payload.get("lensSpec")
+            or ((payload.get("simulation") or {}).get("lensSpec"))
+            or "35mm Cinematic Dolly"
+        )
+        default_guardrails = (
+            payload.get("negativeGuardrails")
+            or ((payload.get("simulation") or {}).get("continuitySummary"))
+            or ""
+        )
+
+        raw_items: List[Any] = []
+        if fmt == "kinozhan_master_payload":
+            raw_items = payload.get("scenes") or []
+        elif fmt == "kinozhan_project_snapshot":
+            state = payload.get("state") or {}
+            raw_items = state.get("sequence") or []
+            controls = payload.get("controls") or {}
+            if controls.get("weatherCondition"):
+                default_weather = controls["weatherCondition"]
+            if controls.get("lightingPhase"):
+                default_lighting = controls["lightingPhase"]
+            if controls.get("lensSpec"):
+                default_lens = controls["lensSpec"]
+            if controls.get("negativeGuardrails"):
+                default_guardrails = controls["negativeGuardrails"]
+        elif fmt == "kinozhan_scene_spec":
+            raw_items = [payload]
         else:
-            raw_shots = [self.spec_data]
+            raw_items = payload.get("shots") or payload.get("timeline") or []
 
-        shots = []
-        for idx, item in enumerate(raw_shots, start=1):
-            shot_id = f"shot_{idx:03d}"
-            prompt = (
-                item.get("compiledPrompt")
-                or item.get("prompt")
-                or item.get("masterPrompt")
-                or ""
+        normalized: List[Dict[str, Any]] = []
+        for idx, item in enumerate(raw_items, start=1):
+            if isinstance(item, str):
+                shot_id = f"shot_{idx:02d}"
+                normalized.append(
+                    {
+                        "id": shot_id,
+                        "index": idx,
+                        "title": f"Shot {idx:02d}",
+                        "duration": 4.0,
+                        "lensSpec": default_lens,
+                        "weather": default_weather,
+                        "lighting": default_lighting,
+                        "prompt": item.strip(),
+                        "negativeGuardrails": default_guardrails,
+                    }
+                )
+                continue
+
+            if not isinstance(item, dict):
+                continue
+
+            scene_info = item.get("scene") if isinstance(item.get("scene"), dict) else {}
+            sim_info = (
+                item.get("simulation") if isinstance(item.get("simulation"), dict) else {}
+            )
+            atmo_info = (
+                item.get("atmosphere") if isinstance(item.get("atmosphere"), dict) else {}
+            )
+
+            shot_index = int(item.get("index") or scene_info.get("index") or idx)
+            shot_id = str(item.get("id") or f"shot_{shot_index:02d}")
+            title = str(
+                item.get("title")
+                or scene_info.get("title")
+                or scene_info.get("event")
+                or f"Shot {shot_index:02d}"
+            )
+            duration = float(
+                item.get("duration")
+                or scene_info.get("duration")
+                or sim_info.get("duration")
+                or 4.0
+            )
+            lens_spec = str(
+                item.get("lensSpec")
+                or sim_info.get("lensSpec")
+                or default_lens
+            )
+            weather = str(
+                item.get("weather")
+                or atmo_info.get("weather")
+                or atmo_info.get("summary")
+                or default_weather
+            )
+            lighting = str(
+                item.get("lighting")
+                or atmo_info.get("lighting")
+                or default_lighting
+            )
+            prompt = str(
+                item.get("prompt")
+                or item.get("compiledPrompt")
+                or scene_info.get("event")
+                or title
             ).strip()
-
-            negative = (
+            guardrails = str(
                 item.get("negativeGuardrails")
-                or item.get("negativePrompt")
-                or ""
-            ).strip()
+                or sim_info.get("continuitySummary")
+                or default_guardrails
+            )
 
-            shots.append({
-                "shot_id": shot_id,
-                "index": idx,
-                "title": item.get("title", f"Shot {idx}"),
-                "duration_sec": float(item.get("duration", 4.0)),
-                "mlrp": item.get("mlrp", self.spec_data.get("mlrp", "N/A")),
-                "weather": item.get("weather", self.spec_data.get("weather", "Clear")),
-                "lighting": item.get("lighting", self.spec_data.get("lighting", "Cinematic")),
-                "lens_spec": item.get("lensSpec", self.spec_data.get("lensSpec", "35mm")),
-                "compiled_prompt": prompt,
-                "negative_guardrails": negative,
-                "status": "READY" if prompt else "MISSING_PROMPT",
-                "outputs": {
-                    "raw_visual": f"{shot_id}/raw_visual.mp4",
-                    "audio": f"{shot_id}/audio.wav",
-                    "final_clip": f"{shot_id}/final_shot.mp4"
-                }
-            })
-        return shots
-
-    def build_workspace(self, project_name: str = "zino_film") -> Path:
-        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        project_dir = self.workspace_root / f"{project_name}_{stamp}"
-        project_dir.mkdir(parents=True, exist_ok=True)
-
-        shots = self.normalize_shots()
-        for shot in shots:
-            shot_dir = project_dir / shot["shot_id"]
-            shot_dir.mkdir(parents=True, exist_ok=True)
-
-            with open(shot_dir / "shot_spec.json", "w", encoding="utf-8") as f:
-                json.dump(shot, f, ensure_ascii=False, indent=2)
-
-            with open(shot_dir / "prompt.txt", "w", encoding="utf-8") as f:
-                f.write(shot["compiled_prompt"] + "\n")
-                if shot["negative_guardrails"]:
-                    f.write("\n[NEGATIVE]\n" + shot["negative_guardrails"] + "\n")
-
-        self.manifest = {
-            "project_name": project_name,
-            "created_at": datetime.now().isoformat(),
-            "source_spec": str(self.spec_path),
-            "total_shots": len(shots),
-            "total_duration_sec": sum(s["duration_sec"] for s in shots),
-            "shots": shots
-        }
-
-        with open(project_dir / "production_manifest.json", "w", encoding="utf-8") as f:
-            json.dump(self.manifest, f, ensure_ascii=False, indent=2)
-
-        return project_dir
-
-    def print_report(self):
-        print(f"Project: {self.manifest.get('project_name')}")
-        print(f"Shots: {self.manifest.get('total_shots')} | Duration: {self.manifest.get('total_duration_sec')}s")
-        print("-" * 50)
-        for s in self.manifest.get("shots", []):
-            print(f"{s['shot_id']} | {s['title']} | {s['duration_sec']}s | {s['status']}")
-
-
-if __name__ == "__main__":
-    spec_file = Path("input/scene_spec.json")
-    if not spec_file.exists():
-        sample = {
-            "project": "ZINO_Test_Sequence",
-            "weather": "Night Rain",
-            "lighting": "High Contrast Cinematic",
-            "timeline": [
+            normalized.append(
                 {
-                    "title": "Opening Night Street",
-                    "duration": 4.0,
-                    "lensSpec": "35mm",
-                    "compiledPrompt": "Night street after rain, wet asphalt reflections, moody cinematic lighting, steady camera.",
-                    "negativeGuardrails": "blurry, distorted, low quality"
+                    "id": shot_id,
+                    "index": shot_index,
+                    "title": title,
+                    "duration": max(0.5, duration),
+                    "lensSpec": lens_spec,
+                    "weather": weather,
+                    "lighting": lighting,
+                    "prompt": prompt,
+                    "negativeGuardrails": guardrails,
                 }
-            ]
-        }
-        spec_file.parent.mkdir(parents=True, exist_ok=True)
-        with open(spec_file, "w", encoding="utf-8") as f:
-            json.dump(sample, f, ensure_ascii=False, indent=2)
+            )
 
-    orch = ZinoSceneOrchestrator(str(spec_file))
-    orch.load_spec()
-    out_dir = orch.build_workspace()
-    orch.print_report()
-    print("Saved to:", out_dir.resolve())
-          
+        return normalized
+
+    def build_plan(self, spec: Dict[str, Any]) -> Dict[str, Any]:
+        if not isinstance(spec, dict):
+            raise ValueError("يجب أن تكون المواصفات كائن JSON صالحاً (dict).")
+
+        fmt = self._extract_format_type(spec)
+        state = spec.get("state") if isinstance(spec.get("state"), dict) else {}
+        bridge = spec.get("bridge") or state.get("bridge") or {}
+
+        raw_project_name = (
+            spec.get("project")
+            or (bridge.get("gameTitle") if isinstance(bridge, dict) else None)
+            or spec.get("system")
+            or "zino_cinematic_project"
+        )
+        project_slug = self._slugify(str(raw_project_name))
+        project_dir = self.workspace_root / project_slug
+        shots_dir = project_dir / "shots"
+        project_dir.mkdir(parents=True, exist_ok=True)
+        shots_dir.mkdir(parents=True, exist_ok=True)
+
+        shots = self._normalize_shots(spec, fmt)
+        if not shots:
+            raise ValueError("لم يتم العثور على أي مشاهد أو لقطات صالحة في بيانات الإدخال.")
+
+        manifest: Dict[str, Any] = {
+            "project": project_slug,
+            "source_format": fmt,
+            "source_system": spec.get("system") or "zino-studio-pipeline",
+            "project_dir": str(project_dir),
+            "shots_dir": str(shots_dir),
+            "weather": shots[0]["weather"],
+            "lighting": shots[0]["lighting"],
+            "mlrp": spec.get("mlrp"),
+            "pinned_entities": spec.get("pinnedEntities") or state.get("entities") or [],
+            "shots": shots,
+        }
+
+        manifest_path = project_dir / "production_manifest.json"
+        manifest_path.write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        manifest["manifest_path"] = str(manifest_path)
+        return manifest
+        
