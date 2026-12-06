@@ -70,7 +70,7 @@ if st.button("🚀 تشغيل خط الإنتاج", type="primary"):
         if not isinstance(parsed_spec, dict):
             st.error("يجب أن يكون محتوى JSON كائناً (Object) يبدأ بـ { وينتهي بـ }.")
         else:
-            with st.spinner(f"جاري تنظيم المشاهد، توليد الصور، وتشغيل محرك {ENGINE_CODE}..."):
+            with st.spinner(f"جاري تنظيم المشاهد، توليد الصور، توليد الفيديو، وتشغيل محرك {ENGINE_CODE}..."):
                 result = run_from_spec_data(
                     spec_data=parsed_spec,
                     project_name=project_name.strip() or "zino_film",
@@ -104,6 +104,8 @@ if last_result:
         if plan_data.get("total_duration_sec") is not None:
             st.write(f"**المدة الإجمالية للتسلسل:** `{plan_data.get('total_duration_sec')}s`")
 
+    generated_video_paths = []
+
     if manifest_path.exists():
         manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
         shots = manifest_data.get("shots", [])
@@ -113,11 +115,16 @@ if last_result:
             title = shot.get("title", shot_id)
             gen_status = shot.get("generation_status", "UNKNOWN")
             detail = shot.get("status_detail", "")
+            video_status = shot.get("video_status", "NOT_RUN")
+            video_detail = shot.get("video_detail", "")
             seq_info = seq_map.get(shot_id, {})
             motion_status = seq_info.get("motion_status") or seq_info.get("status") or ("COMPOSED_ZTFDMVE" if plan_data else "READY_ZTFDMVE")
             frames_count = seq_info.get("frames_count", 0)
-            raw_rel = shot.get("outputs", {}).get("raw_visual", "")
+            outputs = shot.get("outputs", {})
+            raw_rel = outputs.get("raw_visual", "")
+            video_rel = outputs.get("video_clip", "")
             img_file = workspace_path / raw_rel if raw_rel else None
+            vid_file = workspace_path / video_rel if video_rel else None
 
             with st.container(border=True):
                 col1, col2 = st.columns([2, 1])
@@ -126,6 +133,9 @@ if last_result:
                     st.write(f"**حالة التوليد البصري:** `{gen_status}`")
                     if detail:
                         st.caption(detail)
+                    st.write(f"**حالة توليد الفيديو (.mp4):** `{video_status}`")
+                    if video_detail:
+                        st.caption(video_detail)
                     st.write(f"**حالة محرك {ENGINE_CODE}:** `{motion_status}`")
                     if frames_count:
                         st.caption(f"عدد الإطارات المخططة: {frames_count}")
@@ -135,9 +145,13 @@ if last_result:
                     else:
                         st.info("لا توجد صورة مولّدة بعد لهذه اللقطة.")
 
-    master_seq_file = workspace_path / "ztfdmve_master_sequence.json"
-    if master_seq_file.exists():
-        st.success(f"تم توليد ملف التسلسل النهائي لمحرك {ENGINE_CODE}: `{master_seq_file.name}`")
+                    if vid_file and vid_file.exists() and vid_file.stat().st_size > 0:
+                        st.video(str(vid_file))
+                        generated_video_paths.append(vid_file)
+
+    if generated_video_paths:
+        st.subheader("3. الفيديو المولّد")
+        st.video(str(generated_video_paths[0]))
     else:
-        st.info(f"يتم إنتاج خطة الحركة والتسلسل عبر محرك {ENGINE_CODE} دون الاعتماد على أدوات خارجية.")
-        
+        st.info("لم يتم توليد ملف فيديو (.mp4) بعد؛ تأكد من إضافة FAL_KEY في Streamlit Secrets وتوفر صورة للقطة.")
+    
