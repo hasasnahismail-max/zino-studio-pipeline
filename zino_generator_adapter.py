@@ -3,8 +3,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from pathlib import Path
 from datetime import datetime
+from pathlib import Path
 
 
 class ZinoGeneratorAdapter:
@@ -28,11 +28,27 @@ class ZinoGeneratorAdapter:
             self.manifest = json.load(f)
         return self.manifest
 
+    def _extract_prompt(self, shot: dict) -> str:
+        return (
+            shot.get("prompt")
+            or shot.get("compiled_prompt")
+            or shot.get("compiledPrompt")
+            or shot.get("title")
+            or ""
+        ).strip()
+
+    def _extract_lens(self, shot: dict) -> str:
+        return (
+            shot.get("lensSpec")
+            or shot.get("lens_spec")
+            or "35mm anamorphic cinema lens, shallow depth of field"
+        ).strip()
+
     def _build_high_detail_prompt(self, shot: dict) -> str:
-        base = (shot.get("compiled_prompt") or "").strip()
+        base = self._extract_prompt(shot)
         lighting = (shot.get("lighting") or "dramatic volumetric cinematic lighting").strip()
         weather = (shot.get("weather") or "").strip()
-        lens = (shot.get("lens_spec") or "35mm anamorphic cinema lens, shallow depth of field").strip()
+        lens = self._extract_lens(shot)
 
         quality_boosters = [
             base,
@@ -80,26 +96,37 @@ class ZinoGeneratorAdapter:
         return False, f"PLAN_ONLY_NO_IMAGE: {last_reason}"
 
     def process_shots(self) -> Path:
+        if not self.manifest:
+            self.load_manifest()
+
         project_dir = self.manifest_path.parent
         updated_shots = []
 
         for idx, shot in enumerate(self.manifest.get("shots", []), start=1):
-            shot_id = shot["shot_id"]
+            shot_id = str(shot.get("shot_id") or shot.get("id") or f"shot_{idx:02d}")
             shot_dir = project_dir / shot_id
             shot_dir.mkdir(parents=True, exist_ok=True)
 
-            full_prompt = self._build_high_detail_prompt(shot)
-            image_rel_path = f"{shot_id}/raw_visual.png"
+            existing_outputs = shot.get("outputs") if isinstance(shot.get("outputs"), dict) else {}
+            image_rel_path = existing_outputs.get("raw_visual") or f"{shot_id}/raw_visual.png"
+            final_clip_rel_path = existing_outputs.get("final_clip") or f"{shot_id}/ztfdmve_clip.json"
             image_abs_path = project_dir / image_rel_path
+            image_abs_path.parent.mkdir(parents=True, exist_ok=True)
 
-            if not (shot.get("compiled_prompt") or "").strip():
+            raw_prompt = self._extract_prompt(shot)
+            full_prompt = self._build_high_detail_prompt(shot)
+
+            if not raw_prompt:
                 status = "SKIPPED_EMPTY_PROMPT"
-                status_detail = "PLAN_ONLY_EMPTY_PROMPT: Shot has no compiled_prompt."
-                ok = False
+                status_detail = "PLAN_ONLY_EMPTY_PROMPT: Shot has no prompt."
             else:
                 seed = 1000 + idx * 17
                 ok, status_detail = self._request_image(full_prompt, image_abs_path, seed=seed)
-                status = "GENERATED_HIGH_RES" if (ok and image_abs_path.exists()) else "PLAN_ONLY_NO_IMAGE"
+                status = (
+                    "GENERATED_HIGH_RES"
+                    if (ok and image_abs_path.exists() and image_abs_path.stat().st_size > 0)
+                    else "PLAN_ONLY_NO_IMAGE"
+                )
 
             job_payload = {
                 "shot_id": shot_id,
@@ -109,7 +136,7 @@ class ZinoGeneratorAdapter:
                 "status_detail": status_detail,
                 "generated_at": datetime.now().isoformat(),
                 "full_prompt": full_prompt,
-                "negative_prompt": shot.get("negative_guardrails", ""),
+                "negative_prompt": shot.get("negativeGuardrails", shot.get("negative_guardrails", "")),
                 "output_visual": image_rel_path if status == "GENERATED_HIGH_RES" else None,
             }
 
@@ -117,9 +144,14 @@ class ZinoGeneratorAdapter:
                 json.dump(job_payload, f, ensure_ascii=False, indent=2)
 
             shot_copy = dict(shot)
+            shot_copy["id"] = shot_id
+            shot_copy["shot_id"] = shot_id
             shot_copy["generation_status"] = status
             shot_copy["status_detail"] = status_detail
-            shot_copy["outputs"]["raw_visual"] = image_rel_path
+            shot_copy["outputs"] = {
+                "raw_visual": image_rel_path,
+                "final_clip": final_clip_rel_path,
+            }
             updated_shots.append(shot_copy)
 
         self.manifest["shots"] = updated_shots
