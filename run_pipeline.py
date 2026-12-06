@@ -41,13 +41,13 @@ def run_from_spec_data(
     # 3. ZTFDMVE Motion & Compositing
     compositor = ZinoCompositor(
         str(manifest_path),
-        output_name="ztfdmve_master_sequence.json",
         fps=24,
         width=width,
         height=height,
     )
     compositor.load_manifest()
-    plan_path = compositor.build_compositing_plan()
+    compose_result = compositor.compose_sequence(run_motion_if_needed=True)
+    plan_path = Path(compose_result["plan_path"])
 
     return {
         "workspace": str(project_dir.resolve()),
