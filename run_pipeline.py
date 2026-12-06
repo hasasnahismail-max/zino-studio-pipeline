@@ -4,6 +4,7 @@ from pathlib import Path
 from zino_compositor import ZinoCompositor
 from zino_generator_adapter import ZinoGeneratorAdapter
 from zino_orchestrator import ZinoOrchestrator
+from zino_video_engine import ZinoVideoEngine
 
 
 def run_from_spec_data(
@@ -37,6 +38,16 @@ def run_from_spec_data(
     )
     generator.load_manifest()
     generator.process_shots()
+
+    # 2.5 Real Video Generation (.mp4)
+    video_engine = ZinoVideoEngine(
+        str(manifest_path),
+        fps=24,
+        width=width,
+        height=height,
+    )
+    video_engine.load_manifest()
+    video_engine.process_videos()
 
     # 3. ZTFDMVE Motion & Compositing
     compositor = ZinoCompositor(
